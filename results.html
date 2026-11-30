@@ -171,7 +171,7 @@ input[type=checkbox]{accent-color:var(--au-blue);width:18px;height:18px}
 .drow .t i{display:block;height:100%;background:var(--brand);border-radius:4px}
 .drow .v{text-align:right;font-weight:700;color:var(--ink);font-variant-numeric:tabular-nums}
 .cloud{position:relative;width:100%;height:clamp(300px,44vw,500px);background:var(--bg);border:1px solid var(--hair);border-radius:var(--radius-md);overflow:hidden}
-.cloud button{position:absolute;left:0;top:0;border:none;background:none;padding:0 2px;margin:0;font-family:var(--serif);font-weight:600;line-height:1;white-space:nowrap;cursor:pointer;color:var(--ink2);border-radius:4px}
+.cloud button{position:absolute;left:0;top:0;transform-origin:0 0;border:none;background:none;padding:0;margin:0;font-family:var(--serif);font-weight:600;line-height:1;white-space:nowrap;cursor:pointer;color:var(--ink2);border-radius:4px}
 .cloud button.w1{color:var(--brand)} .cloud button.w2{color:var(--ink)} .cloud button.w3{color:var(--ink2)} .cloud button.w4{color:var(--ink3);font-weight:400;font-style:italic}
 .cloud button:hover{background:var(--raised)}
 .cloud .empty{position:absolute;inset:0;display:grid;place-items:center;color:var(--ink3);font-size:14.5px;text-align:center;padding:20px}
@@ -562,9 +562,11 @@ body.present .q-title{font-size:24px}
   /* ---------- word cloud ---------- */
   var STOP = ('a about above after again against all also am an and any are aren as at be because been before being below between both but by can cannot could couldn did didn do does doesn doing don down during each even ever every few for from further get gets getting got had hadn has hasn have haven having he her here hers herself him himself his how i if im ive id in into is isn it its itself just let lets like make makes made me more most much must my myself no nor not now of off on once one only or other ought our ours ourselves out over own per really same she should shouldn so some such than that thats the their theirs them themselves then there theres these they theyre this those through thing things to too under until up upon us very was wasn we were weren what whats when where which while who whom whose why will with won would wouldn you youre your yours yourself yourselves ' +
     'course class classes semester year next keep change changes think thought feel felt bit lot lots way ways maybe sometimes always never well good great better best nice okay ok overall definitely actually kind sure want wanted need needed use used using able yes yeah dr professor pacheco rsdm 5511 etc many might may still though although instead rather whole time times something anything everything nothing day days week weeks').split(/\s+/);
+  /* curse words never reach the cloud; the full comment stays in Comments */
+  var CURSE = /^(fuck|fck|fuk|shit|sh1t|bitch|bastard|asshole|arse|dick|piss|crap|damn|dammit|wtf|stfu|motherf|bullshit|goddam)/;
   var STOPSET = {}; STOP.forEach(function(w){ STOPSET[w] = 1; });
   var PHRASES = ['resin composites','resin composite','behavioral objectives','behavioral objective','adaptive learning','glass ionomers','glass ionomer','light curing','dental materials','lithium disilicate','post and core','hybrid layer','case based','real world','clinical relevance','practice questions','study guide','lecture decks','group work','group project','exam questions','quiz questions','more time','less time','more examples','clinical examples','office hours'];
-  var NORMAL = {objectives:'objective', bos:'BOs', bo:'BOs', quizzes:'quiz', exams:'exam', seminars:'seminar', lectures:'lecture', slides:'slide', crosswords:'crossword', groups:'group', examples:'example', questions:'question', topics:'topic', cases:'case', presentations:'presentation', facilitators:'facilitator', decks:'deck'};
+  var NORMAL = {objectives:'objective', bos:'BOs', bo:'BOs', quizzes:'quiz', exams:'exam', seminars:'seminar', lectures:'lecture', slides:'slide', crosswords:'crossword', groups:'group', examples:'example', questions:'question', topics:'topic', cases:'case', presentations:'presentation', facilitators:'facilitator', decks:'deck', modules:'module', guides:'guide', studying:'study', studied:'study', cements:'cement', ceramics:'ceramic', patients:'patient', discussions:'discussion', sessions:'session'};
   function cid(r, ri, id){ return (r.rid || ('r' + ri)) + ':' + id; }
   function textsFor(src){
     var ids = src === 'all' ? OPEN.map(function(o){ return o.id; }) : [src], out = [];
@@ -586,12 +588,16 @@ body.present .q-title{font-size:24px}
       var tk = s.trim().split(/\s+/);
       for (var i = 0; i < tk.length; i++){
         var w = tk[i];
-        if (w === '~' || STOPSET[w] || w.length < 3 || /^\d+$/.test(w)) continue;
+        if (w === '~' || STOPSET[w] || w.length < 3 || /^\d+$/.test(w) || CURSE.test(w)) continue;
         w = NORMAL[w] || w;
         f[w] = (f[w] || 0) + 1;
         var nx = tk[i+1];
-        if (nx && nx !== '~' && !STOPSET[nx] && nx.length > 2){ var b = w + ' ' + (NORMAL[nx] || nx); bi[b] = (bi[b] || 0) + 1; }
+        if (nx && nx !== '~' && !STOPSET[nx] && nx.length > 2 && !CURSE.test(nx)){ var b = w + ' ' + (NORMAL[nx] || nx); bi[b] = (bi[b] || 0) + 1; }
       }
+    });
+    /* fold plurals into the singular when both appear (module, modules) */
+    Object.keys(f).forEach(function(w){
+      if (/[^s]s$/.test(w) && f[w.slice(0, -1)] != null){ f[w.slice(0, -1)] += f[w]; delete f[w]; }
     });
     var floor = Math.max(3, Math.ceil(texts.length * 0.05));
     Object.keys(bi).forEach(function(b){
@@ -616,6 +622,38 @@ body.present .q-title{font-size:24px}
       '</div>';
     return card('w-h', 'In their <em>words</em>', 'Word cloud', body);
   }
+  /* Word cloud layout: each word's real letter shapes are traced on a
+     canvas and packed along a spiral on a fine grid, so words nest into
+     each other's gaps. About a third run vertically. Sizes follow how
+     often a word was used; the whole cloud scales to fill the box. */
+  function hashOf(w){ var h = 0; for (var i = 0; i < w.length; i++) h = (h * 31 + w.charCodeAt(i)) | 0; return Math.abs(h); }
+  var CELL = 2, cvs = null;
+  function maskFor(el, rot){
+    var cs = getComputedStyle(el), w = el.offsetWidth, h = el.offsetHeight;
+    if (!cvs) cvs = document.createElement('canvas');
+    cvs.width = w; cvs.height = h;
+    var g = cvs.getContext('2d', {willReadFrequently:true});
+    g.clearRect(0, 0, w, h);
+    g.font = cs.fontStyle + ' ' + cs.fontWeight + ' ' + cs.fontSize + ' ' + cs.fontFamily;
+    g.textBaseline = 'alphabetic';
+    var m = g.measureText(el.textContent);
+    var asc = m.fontBoundingBoxAscent || m.actualBoundingBoxAscent || h * .8;
+    var dsc = m.fontBoundingBoxDescent || m.actualBoundingBoxDescent || h * .2;
+    g.fillStyle = '#000';
+    g.fillText(el.textContent, parseFloat(cs.paddingLeft) || 0, (h - asc - dsc) / 2 + asc);
+    var px = g.getImageData(0, 0, w, h).data;
+    var cw = Math.ceil(w / CELL), ch = Math.ceil(h / CELL), on = new Uint8Array(cw * ch);
+    for (var y = 0; y < h; y++) for (var x = 0; x < w; x++) if (px[(y * w + x) * 4 + 3] > 40) on[((y / CELL) | 0) * cw + ((x / CELL) | 0)] = 1;
+    var pad = Math.max(1, Math.round(parseFloat(cs.fontSize) / 26)), cells = [], W2 = rot ? ch : cw, H2 = rot ? cw : ch, seen = {};
+    for (var j = 0; j < ch; j++) for (var i = 0; i < cw; i++) if (on[j * cw + i]){
+      var c0 = rot ? j : i, r0 = rot ? cw - 1 - i : j;
+      for (var dy = -pad; dy <= pad; dy++) for (var dx = -pad; dx <= pad; dx++){
+        var k = (r0 + dy) * 4096 + (c0 + dx);
+        if (!seen[k]){ seen[k] = 1; cells.push(c0 + dx, r0 + dy); }
+      }
+    }
+    return { cells: cells, cw: W2, ch: H2, w: rot ? h : w, h: rot ? w : h };
+  }
   function layoutCloud(){
     var box = $('cloud'); if (!box) return;
     box.innerHTML = '';
@@ -623,32 +661,54 @@ body.present .q-title{font-size:24px}
     box.setAttribute('aria-label', 'Word cloud. Most mentioned: ' + cloudData.slice(0, 10).map(function(d){ return d.w + ' ' + d.n; }).join(', '));
     var W = box.clientWidth, H = box.clientHeight; if (!W || !H) return;
     var maxN = cloudData[0].n, minN = cloudData[cloudData.length - 1].n;
-    var big = Math.min(W / 7, H / 4.5, 84), small = Math.max(14, big / 5.5), placed = [];
-    cloudData.forEach(function(d){
-      var r = maxN === minN ? 1 : (Math.sqrt(d.n) - Math.sqrt(minN)) / (Math.sqrt(maxN) - Math.sqrt(minN));
+    var GW = Math.floor(W / CELL), GH = Math.floor(H / CELL), ex = GW / GH;
+    var els = cloudData.map(function(d, i){
+      var r = maxN === minN ? .55 : (Math.sqrt(d.n) - Math.sqrt(minN)) / (Math.sqrt(maxN) - Math.sqrt(minN));
       var b = document.createElement('button');
       b.type = 'button'; b.textContent = d.w; b.dataset.w = d.w;
       b.title = d.w + ': ' + d.n + (d.n === 1 ? ' mention' : ' mentions') + '. Click to hide.';
       b.className = r > .66 ? 'w1' : r > .4 ? 'w2' : r > .15 ? 'w3' : 'w4';
-      b.style.fontSize = Math.round(small + (big - small) * r) + 'px';
       b.style.visibility = 'hidden';
       box.appendChild(b);
-      var bw = b.offsetWidth + 4, bh = b.offsetHeight + 2, ok = false, t = 0, ex = W / H;
-      while (t < 600){
-        var rad = 3.2 * t;
-        var x = W / 2 + rad * Math.cos(t) * ex * 0.75 - bw / 2, y = H / 2 + rad * Math.sin(t) * 0.75 - bh / 2;
-        if (x >= 4 && y >= 4 && x + bw <= W - 4 && y + bh <= H - 4){
-          var hit = false;
-          for (var k = 0; k < placed.length; k++){ var p = placed[k]; if (x < p.x + p.w && x + bw > p.x && y < p.y + p.h && y + bh > p.y){ hit = true; break; } }
-          if (!hit){ placed.push({x:x, y:y, w:bw, h:bh}); b.style.transform = 'translate(' + Math.round(x) + 'px,' + Math.round(y) + 'px)'; b.style.visibility = ''; ok = true; break; }
+      return { el:b, r:r, rot: i > 0 && d.w.length <= 12 && hashOf(d.w) % 100 < 35 };
+    });
+    var big = Math.min(W / 4.2, H / 2.6, 150), scale = 1, tries = 0, fit;
+    do {
+      var hi = big * scale, lo = Math.max(13, hi / 6.5);
+      var grid = new Uint8Array(GW * GH), out = [], miss = 0;
+      for (var n = 0; n < els.length; n++){
+        var e = els[n];
+        e.el.style.fontSize = Math.round(lo + (hi - lo) * e.r) + 'px';
+        var m = maskFor(e.el, e.rot), C = m.cells, pos = null;
+        var ox = Math.round(GW / 2 - m.cw / 2), oy = Math.round(GH / 2 - m.ch / 2), t = 0, start = hashOf(e.el.textContent) % 7;
+        while (true){
+          var rad = .55 * t, x = Math.round(ox + ex * .9 * rad * Math.cos(t + start)), y = Math.round(oy + rad * Math.sin(t + start));
+          if (rad * Math.min(ex, 1) > Math.max(GW, GH)) break;
+          if (x >= 1 && y >= 1 && x + m.cw < GW - 1 && y + m.ch < GH - 1){
+            var hit = false;
+            for (var k = 0; k < C.length; k += 2){ var gx = x + C[k], gy = y + C[k+1]; if (gx >= 0 && gy >= 0 && gx < GW && gy < GH && grid[gy * GW + gx]){ hit = true; break; } }
+            if (!hit){ pos = {x:x, y:y}; break; }
+          }
+          t += 1.2 / Math.max(1.5, rad);
         }
-        t += 0.35;
+        if (!pos){ miss++; if (n < Math.min(els.length, 25)) break; out.push(null); continue; }
+        for (var q = 0; q < C.length; q += 2){ var px2 = pos.x + C[q], py2 = pos.y + C[q+1]; if (px2 >= 0 && py2 >= 0 && px2 < GW && py2 < GH) grid[py2 * GW + px2] = 1; }
+        out.push({ x: pos.x * CELL, y: pos.y * CELL, m: m });
       }
-      if (!ok) b.remove();
+      fit = out.length === els.length && miss <= Math.ceil(els.length * .08);
+      if (!fit) scale *= .86;
+    } while (!fit && ++tries < 9);
+    els.forEach(function(e, i){
+      var p = out[i];
+      if (!p){ e.el.remove(); return; }
+      e.el.style.transform = e.rot
+        ? 'translate(' + p.x + 'px,' + (p.y + p.m.h) + 'px) rotate(-90deg)'
+        : 'translate(' + p.x + 'px,' + p.y + 'px)';
+      e.el.style.visibility = '';
     });
   }
   function wireCloud(){
-    layoutCloud();
+    if (document.fonts && document.fonts.load) document.fonts.load('600 40px "Crimson Text"').then(layoutCloud, layoutCloud); else layoutCloud();
     $('wc-src').addEventListener('change', function(){ S.wcSrc = this.value; render(); });
     $('wc-max').addEventListener('change', function(){ S.wcMax = +this.value; render(); });
     $('cloud').addEventListener('click', function(e){
